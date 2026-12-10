@@ -63,6 +63,20 @@ rm -f /etc/ssh/ssh_host_*
 dd if=/dev/zero of=/EMPTY bs=1M || /bin/true
 rm -f /EMPTY
 
+# On btrfs, the zero fill above turns every free byte into data chunks, which
+# stay allocated once /EMPTY is removed: the image shipped with its root fully
+# allocated, and the first boot of a VM could fail to remove an empty chunk,
+# "BTRFS: Transaction aborted (error -28)" in btrfs_remove_chunk, its root
+# then read-only, cloud-init, sshd and docker failing. Give the chunks the
+# zero fill emptied back to the unallocated space.
+if [ "$(findmnt -n -o FSTYPE /)" = "btrfs" ]
+then
+	echo "btrfs: release the chunks the zero fill allocated"
+	btrfs filesystem usage -h / | sed -n '1,4p'
+	btrfs balance start -dusage=50 -musage=50 / || /bin/true
+	btrfs filesystem usage -h / | sed -n '1,4p'
+fi
+
 #echo "Locking user: packer"
 #sudo passwd -l packer
 

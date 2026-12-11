@@ -78,7 +78,9 @@ fi
 if [ "$ZERO_FILL" = "yes" ]
 then
 	dd if=/dev/zero of=/EMPTY bs=1M || /bin/true
+	sync
 	rm -f /EMPTY
+	sync
 fi
 
 # On btrfs, the zero fill above turns every free byte into data chunks, which
@@ -86,13 +88,23 @@ fi
 # allocated, and the first boot of a VM could fail to remove an empty chunk,
 # "BTRFS: Transaction aborted (error -28)" in btrfs_remove_chunk, its root
 # then read-only, cloud-init, sshd and docker failing. Give the chunks the
-# zero fill emptied back to the unallocated space.
+# zero fill emptied back to the unallocated space. Those chunks are empty
+# once /EMPTY is removed and synced: usage=0 drops them without relocating
+# any data, which would leave non-zero copies behind and need free space.
+# This script runs without -e: fail the build explicitly rather than ship a
+# root left without unallocated space.
 if [ "$ZERO_FILL" = "yes" ] && [ "$(findmnt -n -o FSTYPE /)" = "btrfs" ]
 then
 	echo "btrfs: release the chunks the zero fill allocated"
 	btrfs filesystem usage -h / | sed -n '1,4p'
-	btrfs balance start -dusage=50 -musage=50 / || /bin/true
+	btrfs balance start -dusage=0 -musage=0 /
 	btrfs filesystem usage -h / | sed -n '1,4p'
+	UNALLOCATED=$(btrfs filesystem usage -b / | awk '/Device unallocated:/ {print $3}')
+	if [ -z "$UNALLOCATED" ] || [ "$UNALLOCATED" -lt $((1024*1024*1024)) ]
+	then
+		echo "ERROR: btrfs root left with ${UNALLOCATED:-unknown} bytes unallocated, less than 1 GiB"
+		exit 1
+	fi
 fi
 
 #echo "Locking user: packer"

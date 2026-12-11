@@ -73,6 +73,7 @@ source "qemu" "custom_image" {
   format = "qcow2"
   disk_size = "40G"
   disk_interface = "virtio"
+  disk_discard = "unmap"
   net_device = "virtio-net"
   cpus = 4
   vnc_bind_address = "0.0.0.0"
@@ -174,6 +175,7 @@ build {
     script = "../common/sles-unregister.sh"
   }
   provisioner "shell" {
+    environment_vars = [ "CLEANUP_TRIM=yes" ]
     execute_command = "echo 'opensvcpacker' | {{ .Vars }} sudo -S -E bash '{{ .Path }}'"
     script = "../common/sles-cleanup.sh"
   }

@@ -60,8 +60,26 @@ test -d /etc/NetworkManager/system-connections && rm -f /etc/NetworkManager/syst
 echo "Remove ssh host keys"
 rm -f /etc/ssh/ssh_host_*
 
-dd if=/dev/zero of=/EMPTY bs=1M || /bin/true
-rm -f /EMPTY
+# With CLEANUP_TRIM=yes, the build disk is attached with discard=unmap:
+# fstrim gives the free space back to the qcow2, which the compaction then
+# skips, without the zero fill and the btrfs chunks it allocates. The zero
+# fill stays the fallback, and the only way for the builds without discard.
+ZERO_FILL=yes
+if [ "${CLEANUP_TRIM:-}" = "yes" ]
+then
+	if fstrim -av
+	then
+		ZERO_FILL=no
+	else
+		echo "WARNING: fstrim failed, fall back to the zero fill"
+	fi
+fi
+
+if [ "$ZERO_FILL" = "yes" ]
+then
+	dd if=/dev/zero of=/EMPTY bs=1M || /bin/true
+	rm -f /EMPTY
+fi
 
 # On btrfs, the zero fill above turns every free byte into data chunks, which
 # stay allocated once /EMPTY is removed: the image shipped with its root fully
@@ -69,7 +87,7 @@ rm -f /EMPTY
 # "BTRFS: Transaction aborted (error -28)" in btrfs_remove_chunk, its root
 # then read-only, cloud-init, sshd and docker failing. Give the chunks the
 # zero fill emptied back to the unallocated space.
-if [ "$(findmnt -n -o FSTYPE /)" = "btrfs" ]
+if [ "$ZERO_FILL" = "yes" ] && [ "$(findmnt -n -o FSTYPE /)" = "btrfs" ]
 then
 	echo "btrfs: release the chunks the zero fill allocated"
 	btrfs filesystem usage -h / | sed -n '1,4p'

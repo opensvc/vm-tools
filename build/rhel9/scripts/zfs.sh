@@ -11,7 +11,7 @@ git clone https://github.com/openzfs/zfs
 
 echo "Building ZFS"
 cd ./zfs
-git checkout zfs-2.3.1
+git checkout zfs-2.3.9
 
 sh autogen.sh
 

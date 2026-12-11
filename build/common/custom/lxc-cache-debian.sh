@@ -30,15 +30,34 @@ lxc-create -n $LXC_DEBIAN_CT -t download -- --dist debian --release $VERSION_COD
 }
 
 # apt runs in a chroot of the rootfs: the resolver of the build vm, and no
-# service started by the postinst scripts.
+# service started by the postinst scripts. The chroot needs /dev, /dev/pts
+# and /proc: without /dev/null, apt-key failed and apt-get update fell back
+# on the indexes of the downloaded rootfs, without the updates and security
+# suites. --error-on=any fails the update on such an error.
 mv $LXC_DEBIAN_ROOTFS/etc/resolv.conf $LXC_DEBIAN_ROOTFS/etc/resolv.conf.lxc-cache 2>/dev/null
 cp -L /etc/resolv.conf $LXC_DEBIAN_ROOTFS/etc/resolv.conf
 printf '#!/bin/sh\nexit 101\n' > $LXC_DEBIAN_ROOTFS/usr/sbin/policy-rc.d
 chmod 755 $LXC_DEBIAN_ROOTFS/usr/sbin/policy-rc.d
-chroot $LXC_DEBIAN_ROOTFS sh -c "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $LXC_DEBIAN_DEPS && apt-get clean"
-rc=$?
+LXC_DEBIAN_MOUNTS="dev dev/pts proc"
+rc=0
+for m in $LXC_DEBIAN_MOUNTS; do
+    mkdir -p $LXC_DEBIAN_ROOTFS/$m
+    mount --bind /$m $LXC_DEBIAN_ROOTFS/$m || { rc=1; break; }
+done
+[ $rc -eq 0 ] && chroot $LXC_DEBIAN_ROOTFS sh -c "apt-get update --error-on=any && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $LXC_DEBIAN_DEPS && apt-get clean"
+rc=$(( rc | $? ))
+for m in proc dev/pts dev; do
+    mountpoint -q $LXC_DEBIAN_ROOTFS/$m && umount $LXC_DEBIAN_ROOTFS/$m
+done
 rm -f $LXC_DEBIAN_ROOTFS/usr/sbin/policy-rc.d $LXC_DEBIAN_ROOTFS/etc/resolv.conf
 mv $LXC_DEBIAN_ROOTFS/etc/resolv.conf.lxc-cache $LXC_DEBIAN_ROOTFS/etc/resolv.conf 2>/dev/null
+# never pack the host /dev or /proc into the cache, nor destroy them below
+for m in $LXC_DEBIAN_MOUNTS; do
+    if mountpoint -q $LXC_DEBIAN_ROOTFS/$m; then
+        echo "$LXC_DEBIAN_ROOTFS/$m still mounted" >&2
+        exit 1
+    fi
+done
 if [ $rc -ne 0 ]; then
     echo "install of $LXC_DEBIAN_DEPS in the debian $VERSION_CODENAME rootfs failed" >&2
     exit 1
@@ -58,7 +77,7 @@ fi
 
 # The rootfs with the dependencies replaces the one of the cache, in the
 # format the download template extracts (tar --numeric-owner -xpJf).
-tar --numeric-owner -C $LXC_DEBIAN_ROOTFS -cpJf $LXC_DEBIAN_CACHE/rootfs.tar.xz.new . && \
+tar --numeric-owner --one-file-system -C $LXC_DEBIAN_ROOTFS -cpJf $LXC_DEBIAN_CACHE/rootfs.tar.xz.new . && \
     mv -f $LXC_DEBIAN_CACHE/rootfs.tar.xz.new $LXC_DEBIAN_CACHE/rootfs.tar.xz || {
     echo "repack of the debian $VERSION_CODENAME lxc cache failed" >&2
     exit 1

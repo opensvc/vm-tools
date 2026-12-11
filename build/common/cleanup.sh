@@ -31,7 +31,11 @@ echo "removing command-not-found-data"
 apt-get -y purge command-not-found-data || true;
 
 echo "removing debug package"
-apt -y purge linux-image-`uname -r`-dbg || true;
+# only debian12 installs it, for the drbd build
+if dpkg -s linux-image-$(uname -r)-dbg >/dev/null 2>&1
+then
+	apt -y purge linux-image-$(uname -r)-dbg || true
+fi
 
 echo "removing overloaded ansible ppa reference"
 rm -f /etc/apt/sources.list.d/ansible* || true;

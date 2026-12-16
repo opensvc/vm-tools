@@ -6,45 +6,56 @@ echo "reduce the grub menu time to 1 second"
 sed -i -e 's/^GRUB_TIMEOUT=[0-9]\+$/GRUB_TIMEOUT=1/' /etc/default/grub
 grub2-mkconfig -o /boot/grub2/grub.cfg
 
-[[ ${MAJOR_VERSION} -eq 7 ]] && [[ ${OS_ID} == "rhel" ]] && {
-echo "Remove development and kernel source packages"
-yum -y remove gcc cpp gc kernel-devel kernel-headers glibc-devel elfutils-libelf-devel glibc-headers kernel-devel kernel-headers
-
-echo "remove orphaned packages"
-yum -y autoremove
-
-echo "Remove previous kernels that preserved for rollbacks"
-yum -y remove "$(dnf repoquery --installonly --latest-limit=-1 -q)"
-
-distro="$(rpm -qf --queryformat '%{NAME}' /etc/redhat-release | cut -f 1 -d '-')"
-if [ "$distro" != 'oraclelinux' ]; then
-  echo "Removing extra firmware packages"
-  yum -y remove linux-firmware
+# The compilers, kernel-devel and headers stay: the nodes rebuild the zfs
+# and drbd modules. rpm -e refuses to remove a package others depend on,
+# where yum or dnf would remove these too.
+if command -v dnf >/dev/null 2>&1
+then
+	PKGUTIL=dnf
+else
+	PKGUTIL=yum
 fi
 
-echo "clean all package cache information"
-yum -y clean all --enablerepo=\*
-}
-
-[[ ${MAJOR_VERSION} -eq 8,9 ]] && [[ ${OS_ID} == "rhel" ]] && {
-echo "Remove development and kernel source packages"
-dnf -y remove gcc cpp gc kernel-devel kernel-headers glibc-devel elfutils-libelf-devel glibc-headers kernel-devel kernel-headers
-
-echo "remove orphaned packages"
-dnf -y autoremove
-
-echo "Remove previous kernels that preserved for rollbacks"
-dnf -y remove "$(dnf repoquery --installonly --latest-limit=-1 -q)"
-
-distro="$(rpm -qf --queryformat '%{NAME}' /etc/redhat-release | cut -f 1 -d '-')"
-if [ "$distro" != 'oraclelinux' ]; then
-  echo "Removing extra firmware packages"
-  dnf -y remove linux-firmware
+echo "Remove the previous kernels, keep the default one"
+KEEP=$(grubby --default-kernel | sed -e 's#^/boot/vmlinuz-##')
+if [ -n "$KEEP" ] && [ -d /lib/modules/$KEEP ]
+then
+	OLD=$(rpm -qa --qf '%{NAME} %{VERSION}-%{RELEASE}.%{ARCH}\n' \
+		kernel kernel-core kernel-modules kernel-modules-core kernel-modules-extra kernel-devel \
+		| awk -v keep="$KEEP" '$2 != keep {print $1 "-" $2}')
+	if [ -n "$OLD" ]
+	then
+		echo "$OLD"
+		rpm -e $OLD || echo "WARNING: failed to remove the previous kernels"
+	fi
+else
+	echo "WARNING: no default kernel found, keep all the kernels"
 fi
 
-echo "clean all package cache information"
-dnf -y clean all --enablerepo=\*
-}
+echo "Remove the rescue kernel and initramfs"
+rpm -q dracut-config-rescue >/dev/null 2>&1 && { rpm -e dracut-config-rescue || echo "WARNING: failed to remove dracut-config-rescue"; }
+if [ -d /boot/loader/entries ]
+then
+	# grub reads the boot entries from there (bls), no grub.cfg to rebuild
+	rm -f /boot/vmlinuz-0-rescue-* /boot/initramfs-0-rescue-*
+	rm -f /boot/loader/entries/*-0-rescue.conf
+fi
+
+echo "Remove java"
+JAVA=$(rpm -qa 'java-*-openjdk*' 'jna')
+[ -n "$JAVA" ] && { rpm -e $JAVA || echo "WARNING: failed to remove java"; }
+
+# kernel-core requires linux-firmware: keep the package, without its files
+echo "Delete the firmware files, and do not install them anymore"
+echo '%_netsharedpath /usr/lib/firmware' >/etc/rpm/macros.netshared
+rm -rf /usr/lib/firmware/*
+
+echo "Remove the docker image archives, loaded by custom.sh"
+rm -rf /opt/archives
+
+echo "Clean all package cache information"
+$PKGUTIL -y clean all
+rm -rf /var/cache/dnf/* /var/cache/yum/*
 
 rm -f /etc/udev/rules.d/70-persistent-net.rules;
 rm -f /lib/udev/rules.d/75-persistent-net-generator.rules;
@@ -84,6 +95,21 @@ export HISTSIZE=0
 
 echo "Locking user: packer"
 sudo passwd -l packer
+
+# The build disk is attached with discard=unmap: fstrim gives the freed
+# space back to the qcow2, the compaction then skips it. The zero fill is
+# the fallback, for the kernels without discard on virtio-blk (< 5.0).
+sync
+if ! fstrim -av
+then
+	echo "WARNING: fstrim failed, fall back to the zero fill"
+	for mnt in $(findmnt -n -l -t xfs,ext4 -o TARGET)
+	do
+		dd if=/dev/zero of=$mnt/EMPTY bs=1M status=none || /bin/true
+		sync
+		rm -f $mnt/EMPTY
+	done
+fi
 
 sync; sync
 

@@ -9,6 +9,17 @@ echo "Cleanup old kernels (avoid dracut err 107 complaining against missing zfs.
 CURRENT_VER=$(uname -r| sed -e 's/-default//')
 rpm -qa | grep -E "kernel-default|kernel-source" | grep -v ${CURRENT_VER} | xargs sudo zypper --non-interactive remove
 
+# glibc-locale holds all the locales (~1G), glibc-locale-base the base ones.
+# sles12 has no glibc-locale-base: keep glibc-locale.
+# rpm -e refuses if another package requires glibc-locale.
+if rpm -q glibc-locale-base >/dev/null 2>&1 && rpm -q glibc-locale >/dev/null 2>&1
+then
+	echo "remove glibc-locale, keep glibc-locale-base"
+	rpm -e glibc-locale || echo "WARNING: failed to remove glibc-locale"
+	echo "locales left: $(locale -a | tr '\n' ' ')"
+	grep -s LANG /etc/locale.conf
+fi
+
 echo "delete the massive firmware files"
 rm -rf /lib/firmware/*
 rm -rf /usr/share/doc/linux-firmware/*

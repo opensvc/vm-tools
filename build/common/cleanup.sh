@@ -53,9 +53,53 @@ echo "delete the massive firmware files"
 rm -rf /lib/firmware/*
 rm -rf /usr/share/doc/linux-firmware/*
 
+# the qa tests only use lxc
+if dpkg -s snapd >/dev/null 2>&1
+then
+	echo "remove the snaps and snapd"
+	for snap in $(snap list 2>/dev/null | awk 'NR>1 && $1!="snapd" && $1 !~ /^core/ {print $1}') \
+		    $(snap list 2>/dev/null | awk 'NR>1 && $1 ~ /^core/ {print $1}') snapd
+	do
+		timeout 300 snap remove --purge $snap || true
+	done
+	for pkg in snapd lxd-agent-loader lxd-installer
+	do
+		dpkg -s $pkg >/dev/null 2>&1 && apt-get -y purge $pkg
+	done
+	rm -rf /snap /var/snap /var/lib/snapd /var/cache/snapd /root/snap
+	cat <<_EOF_ >/etc/apt/preferences.d/no-snapd
+Package: snapd
+Pin: release *
+Pin-Priority: -10
+_EOF_
+fi
+
+# autoremove keeps the previous kernel (running during the build, or kept
+# for rollback). Keep only the kernel the meta package points to: the one
+# grub boots, and the one the drbd and zfs modules are built for.
+KEEP=$(dpkg-query -W -f='${Depends}\n' linux-image-generic linux-image-amd64 2>/dev/null | grep -o 'linux-image-[0-9][^ ,]*' | head -1 | sed 's/^linux-image-//')
+if [ -n "$KEEP" ] && [ -d /lib/modules/$KEEP ]
+then
+	# the previous kernel may be the running one: do not abort its removal
+	echo "linux-base linux-base/removing-running-kernel boolean false" | debconf-set-selections
+	for ver in $(dpkg-query -W -f='${Package}\n' 'linux-image-[0-9]*' 2>/dev/null | grep -v -- '-dbg$' | sed 's/^linux-image-//')
+	do
+		[ "$ver" = "$KEEP" ] && continue
+		base=${ver%-generic}
+		base=${base%-amd64}
+		pkgs=$(dpkg-query -W -f='${Package}\n' linux-image-$ver linux-modules-$ver linux-modules-extra-$ver \
+			linux-headers-$ver linux-headers-$base linux-headers-$base-common 2>/dev/null)
+		echo "remove the previous kernel $ver: $pkgs"
+		DEBIAN_FRONTEND=noninteractive apt-get -y purge $pkgs || echo "WARNING: failed to remove the kernel $ver"
+	done
+else
+	echo "WARNING: no kernel meta package found, keep all the kernels"
+fi
+
 echo "autoremoving packages and cleaning apt data"
 apt-get -y autoremove;
 apt-get -y clean;
+rm -rf /var/lib/apt/lists/*
 
 echo "remove /usr/share/doc/"
 rm -rf /usr/share/doc/*
@@ -77,6 +121,22 @@ fi
 
 echo "remove the contents of /tmp and /var/tmp"
 rm -rf /tmp/* /var/tmp/*
+
+# the ubuntu installer sizes /swap.img from the build vm memory (~4G),
+# recreate it smaller, and check it is usable before going on
+SWAPFILE=/swap.img
+SWAPSIZE_MB=1024
+if [ -f $SWAPFILE ] && grep -qE "^$SWAPFILE[[:space:]]+none[[:space:]]+swap" /etc/fstab
+then
+	echo "recreate $SWAPFILE with ${SWAPSIZE_MB}M"
+	swapoff $SWAPFILE 2>/dev/null
+	rm -f $SWAPFILE
+	dd if=/dev/zero of=$SWAPFILE bs=1M count=$SWAPSIZE_MB status=none || exit 1
+	chmod 600 $SWAPFILE
+	mkswap $SWAPFILE || exit 1
+	swapon $SWAPFILE || exit 1
+	swapon --show
+fi
 
 echo "force a new random seed to be generated"
 rm -f /var/lib/systemd/random-seed

@@ -2,23 +2,38 @@
 
 function install_golang
 {
-    version=${1:-1.26.2}
-    url=https://dl.google.com/go/go${version}.linux-amd64.tar.gz
+    # the latest stable release, unless a version is given (ex: 1.26.2)
+    if [[ -n $1 ]]
+    then
+        version=go$1
+    else
+        version=$(curl -fsSL 'https://go.dev/VERSION?m=text' | head -1)
+        [[ $version =~ ^go[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || {
+            echo "can not get the latest golang version: '$version'"
+            exit 1
+        }
+    fi
+    url=https://dl.google.com/go/${version}.linux-amd64.tar.gz
 
     echo "Installing golang $version"
 
-    basedir=/root/god-$version
+    basedir=/root/god-${version#go}
     [[ ! -d $basedir ]] && {
         echo mkdir $basedir
         mkdir $basedir || exit 1
 
-    echo "download to $basedir: curl -s -o - $url | tar xzf -"
-    cd $basedir && curl -s -o - $url | tar xzf - || exit 1
+        echo "download $url"
+        curl -fsSL -o /tmp/$version.tar.gz $url || exit 1
+        sha256=$(curl -fsSL $url.sha256) || exit 1
+        echo "$sha256  /tmp/$version.tar.gz" | sha256sum -c - || exit 1
 
-    echo "installing go and gofmt to /usr/bin"
-    ln -sf $basedir/go/bin/go /usr/bin/go || exit 1
-    ln -sf $basedir/go/bin/gofmt /usr/bin/gofmt || exit 1
-    cd -
+        echo "extract to $basedir"
+        tar xzf /tmp/$version.tar.gz -C $basedir || exit 1
+        rm -f /tmp/$version.tar.gz
+
+        echo "installing go and gofmt to /usr/bin"
+        ln -sf $basedir/go/bin/go /usr/bin/go || exit 1
+        ln -sf $basedir/go/bin/gofmt /usr/bin/gofmt || exit 1
     }
 
     /usr/bin/go version

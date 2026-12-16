@@ -99,10 +99,12 @@ sudo passwd -l packer
 # The build disk is attached with discard=unmap: fstrim gives the freed
 # space back to the qcow2, the compaction then skips it. The zero fill is
 # the fallback, for the kernels without discard on virtio-blk (< 5.0).
+# The rhel7 fstrim -a silently skips the filesystems without discard, and
+# exits 0: check it trimmed something.
 sync
-if ! fstrim -av
+if ! fstrim -av | tee /dev/stderr | grep -q trimmed
 then
-	echo "WARNING: fstrim failed, fall back to the zero fill"
+	echo "WARNING: fstrim trimmed nothing, fall back to the zero fill"
 	for mnt in $(findmnt -n -l -t xfs,ext4 -o TARGET)
 	do
 		dd if=/dev/zero of=$mnt/EMPTY bs=1M status=none || /bin/true

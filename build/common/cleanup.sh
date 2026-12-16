@@ -82,15 +82,25 @@ if [ -n "$KEEP" ] && [ -d /lib/modules/$KEEP ]
 then
 	# the previous kernel may be the running one: do not abort its removal
 	echo "linux-base linux-base/removing-running-kernel boolean false" | debconf-set-selections
-	for ver in $(dpkg-query -W -f='${Package}\n' 'linux-image-[0-9]*' 2>/dev/null | grep -v -- '-dbg$' | sed 's/^linux-image-//')
+	installed() { dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' "$@" 2>/dev/null | awk '$1=="ii" {print $2}'; }
+	for ver in $(installed 'linux-image-[0-9]*' | grep -v -- '-dbg$' | sed 's/^linux-image-//')
 	do
 		[ "$ver" = "$KEEP" ] && continue
 		base=${ver%-generic}
 		base=${base%-amd64}
-		pkgs=$(dpkg-query -W -f='${Package}\n' linux-image-$ver linux-modules-$ver linux-modules-extra-$ver \
-			linux-headers-$ver linux-headers-$base linux-headers-$base-common 2>/dev/null)
+		pkgs=$(installed linux-image-$ver linux-modules-$ver linux-modules-extra-$ver \
+			linux-headers-$ver linux-headers-$base linux-headers-$base-common)
 		echo "remove the previous kernel $ver: $pkgs"
 		DEBIAN_FRONTEND=noninteractive apt-get -y purge $pkgs || echo "WARNING: failed to remove the kernel $ver"
+	done
+	# the dkms modules of the removed kernels are left behind
+	for dir in /lib/modules/*
+	do
+		ver=${dir#/lib/modules/}
+		[ "$ver" = "$KEEP" ] && continue
+		[ -e /boot/vmlinuz-$ver ] && continue
+		echo "remove $dir, no kernel left for it"
+		rm -rf $dir
 	done
 else
 	echo "WARNING: no kernel meta package found, keep all the kernels"

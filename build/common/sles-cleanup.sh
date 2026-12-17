@@ -76,6 +76,19 @@ rm -f /etc/ssh/ssh_host_*
 # skips, without the zero fill and the btrfs chunks it allocates. The zero
 # fill stays the fallback, and the only way for the builds without discard.
 ZERO_FILL=yes
+
+# The build leaves the btrfs data chunks half empty (about 14 GB allocated
+# for 9 GB used): compact them before the fstrim, so the space they free
+# goes back to the unallocated pool, which the fstrim then discards. Best
+# effort: a failed balance leaves the chunks as they are, nothing else.
+if [ "$(findmnt -n -o FSTYPE /)" = "btrfs" ]
+then
+	echo "btrfs: compact the data chunks less than half used"
+	btrfs filesystem usage -h / | sed -n '1,4p'
+	btrfs balance start -dusage=50 / || echo "WARNING: btrfs balance -dusage=50 failed"
+	btrfs filesystem usage -h / | sed -n '1,4p'
+fi
+
 if [ "${CLEANUP_TRIM:-}" = "yes" ]
 then
 	if fstrim -av
